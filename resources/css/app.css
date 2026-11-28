@@ -1,0 +1,51 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Hide Alpine elements until Alpine is ready (no flicker of modals) */
+[x-cloak] {
+    display: none !important;
+}
+
+@layer components {
+    .btn {
+        @apply inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg px-4 text-sm font-medium transition focus:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60;
+    }
+    .btn-primary {
+        @apply btn bg-brand text-white hover:bg-brand-dark;
+    }
+    .btn-secondary {
+        @apply btn border border-brand-border bg-white text-brand-ink hover:bg-brand-cream;
+    }
+    .btn-danger {
+        @apply btn bg-brand-error text-white hover:bg-red-800;
+    }
+    .btn-icon {
+        @apply inline-flex h-10 w-10 items-center justify-center rounded-lg text-brand-muted transition hover:bg-brand-cream hover:text-brand-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-brand;
+    }
+    .card {
+        @apply rounded-xl border border-brand-border bg-white shadow-sm;
+    }
+    .input {
+        @apply block w-full rounded-lg border-brand-border text-sm text-brand-ink shadow-sm focus:border-brand focus:ring-brand;
+    }
+    .label {
+        @apply mb-1 block text-sm font-medium text-brand-ink;
+    }
+    .field-error {
+        @apply mt-1 text-sm text-brand-error;
+    }
+    .th {
+        @apply whitespace-nowrap px-4 py-3 text-start text-xs font-semibold uppercase tracking-wide text-brand-muted;
+    }
+    .td {
+        @apply px-4 py-3 align-middle text-sm text-brand-ink;
+    }
+    .badge {
+        @apply inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium;
+    }
+    .material-symbols-outlined {
+        font-size: 20px;
+        line-height: 1;
+    }
+}

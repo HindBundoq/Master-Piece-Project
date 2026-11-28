@@ -1,0 +1,427 @@
+// ============================================================
+// ToGift — Database ERD (MVP, lean version: 14 tables)
+// Stack: Laravel + MySQL
+// How to view: paste this file into https://dbdiagram.io (editor)
+// Conventions: snake_case, plural table names, bigint ids,
+//              timestamps = created_at + updated_at (Laravel)
+// [TODAY] = needed for today's admin dashboard + API
+// Money: decimal(10,3) because the Jordanian Dinar has 1000 fils.
+// Database charset: utf8mb4, collation utf8mb4_unicode_ci (Arabic + emoji).
+// Timestamps stored in UTC, shown in Asia/Amman time.
+//
+// Small fixed lists live in config/togift.php (not tables):
+//   - plans: basic / premium + monthly fee
+//   - delivery fees: inside_amman / outside_amman
+//   - wrapping options: key, name, price
+// Principle: YAGNI. Tables we removed come back only when the
+// roadmap needs them (cart, many addresses, image gallery...).
+// ============================================================
+
+// ---------------- ENUMS ----------------
+Enum user_role {
+  user        // a normal member: can be Wisher and Gifter
+  store_owner
+  admin
+}
+
+Enum visibility {
+  public
+  friends
+  private
+}
+
+Enum store_status {
+  pending   // application submitted
+  active    // approved by admin
+  paused    // paused by admin
+  rejected  // application rejected (with reason)
+}
+
+Enum store_plan {
+  basic
+  premium
+}
+
+Enum delivery_zone {
+  inside_amman
+  outside_amman
+}
+
+Enum wishlist_item_status {
+  open
+  funded      // group gift reached its goal
+  purchased   // order created
+  removed
+}
+
+Enum contribution_status {
+  pending              // waiting for payment
+  paid
+  failed
+  refunded
+  converted_to_credit  // item never funded -> store credit for the wisher
+}
+
+Enum order_type {
+  direct        // gift any product to anyone
+  wishlist_full // one gifter pays the full wishlist item
+  group_gift    // created automatically when contributions reach the goal
+}
+
+Enum payment_status {
+  pending
+  succeeded
+  failed
+  refunded
+}
+
+Enum order_status {
+  paid
+  preparing           // Preparing & wrapping (store)
+  handed_to_delivery  // store
+  delivered           // admin
+  cancelled           // admin
+}
+
+Enum wallet_kind {
+  points  // reward points
+  credit  // store credit (JOD)
+}
+
+Enum wallet_reason {
+  earned
+  redeemed
+  unfunded_contribution
+  spent
+  refund
+  adjusted
+}
+
+Enum report_status {
+  open
+  reviewed
+  closed
+}
+
+Enum ai_tool {
+  gift_advisor
+  wishlist_builder
+  message_writer
+  help_assistant
+}
+
+Enum ai_feedback {
+  helpful
+  not_helpful
+}
+
+// ============================================================
+// 1) USERS & SOCIAL
+// ============================================================
+
+Table users { // [TODAY]
+  id bigint [pk, increment]
+  first_name varchar(50) [not null]
+  last_name varchar(50) [not null]
+  username varchar(50) [not null, unique, note: 'public @username']
+  email varchar(150) [not null, unique]
+  password varchar(255) [not null, note: 'hashed']
+  phone varchar(20) [note: 'normalized to E.164, e.g. +962791234567 (Arabic digits converted)']
+  role user_role [not null, default: 'user']
+  avatar varchar(255)
+  bio varchar(255)
+  wishlist_visibility visibility [not null, default: 'public']
+  allow_anonymous_gifts boolean [not null, default: true]
+  address_zone delivery_zone [note: 'one default delivery address (MVP)']
+  address_area varchar(100)
+  address_details varchar(255)
+  email_verified_at timestamp
+  remember_token varchar(100)
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table follows {
+  follower_id bigint [not null, ref: > users.id]
+  following_id bigint [not null, ref: > users.id]
+  created_at timestamp
+  indexes {
+    (follower_id, following_id) [pk]
+    following_id [note: 'who follows me? (auto-created by InnoDB for the FK, documented here)']
+  }
+  Note: 'Friends = mutual follow (A follows B AND B follows A). No separate friends table.'
+}
+
+Table user_occasions {
+  id bigint [pk, increment]
+  user_id bigint [not null, ref: > users.id]
+  occasion_id bigint [not null, ref: > occasions.id]
+  title varchar(150) [not null, note: 'e.g. "My 25th birthday"']
+  occasion_date date [not null]
+  is_yearly boolean [not null, default: false]
+  created_at timestamp
+  updated_at timestamp
+  indexes {
+    (user_id, occasion_date) [note: 'Coming up for people you follow']
+  }
+}
+
+// ============================================================
+// 2) CATALOG
+// ============================================================
+
+Table categories { // [TODAY]
+  id bigint [pk, increment]
+  name_en varchar(100) [not null, unique]
+  name_ar varchar(100) [not null, unique, note: 'ready for the Arabic UI (roadmap)']
+  slug varchar(120) [not null, unique, note: 'generated from name_en']
+  icon varchar(50)
+  is_active boolean [not null, default: true]
+  sort_order int [not null, default: 0]
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table occasions { // [TODAY]
+  id bigint [pk, increment]
+  name_en varchar(100) [not null, unique, note: 'Birthday, Wedding, Get well soon...']
+  name_ar varchar(100) [not null, unique, note: 'ready for the Arabic UI (roadmap)']
+  slug varchar(120) [not null, unique, note: 'generated from name_en']
+  icon varchar(50)
+  is_active boolean [not null, default: true]
+  sort_order int [not null, default: 0]
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table stores { // [TODAY]
+  id bigint [pk, increment]
+  owner_id bigint [not null, unique, ref: - users.id, note: 'store_owner user, created when the application is submitted']
+  name varchar(150) [not null]
+  slug varchar(170) [not null, unique]
+  logo varchar(255)
+  description text
+  phone varchar(20) [not null]
+  email varchar(150) [not null]
+  commercial_register_no varchar(50) [unique, note: 'nullable; MySQL allows many NULLs in a unique column']
+  application_message text
+  status store_status [not null, default: 'pending']
+  plan store_plan [note: 'set by admin on approval']
+  commission_rate decimal(5,2) [note: 'percent, set by admin on approval']
+  subscription_free_until date [note: 'cold start: first 6 months free']
+  rejection_reason varchar(255)
+  reviewed_by bigint [ref: > users.id, note: 'admin who approved / rejected']
+  reviewed_at timestamp
+  created_at timestamp
+  updated_at timestamp
+  Note: 'Store application + store in one table. Admin filters by status. Owner can log in to the dashboard only when status = active.'
+}
+
+Table products { // [TODAY]
+  id bigint [pk, increment]
+  store_id bigint [not null, ref: > stores.id]
+  category_id bigint [not null, ref: > categories.id]
+  name varchar(200) [not null]
+  slug varchar(220) [not null, unique]
+  description text
+  image varchar(255) [not null, note: 'one main photo (gallery = roadmap)']
+  price decimal(10,3) [not null]
+  stock_quantity int [not null, default: 0]
+  is_active boolean [not null, default: true]
+  featured_until timestamp [note: 'paid featured placement; featured while featured_until > now(). Set by admin only.']
+  created_at timestamp
+  updated_at timestamp
+  indexes {
+    (store_id, is_active)
+    category_id
+  }
+}
+
+Table occasion_product { // [TODAY] pivot (many-to-many)
+  occasion_id bigint [not null, ref: > occasions.id]
+  product_id bigint [not null, ref: > products.id]
+  indexes {
+    (occasion_id, product_id) [pk]
+  }
+  Note: 'Powers "Shop by occasion". A product fits many occasions, an occasion has many products.'
+}
+
+// ============================================================
+// 3) WISHLIST & GROUP GIFTING
+// ============================================================
+
+Table wishlist_items {
+  id bigint [pk, increment]
+  user_id bigint [not null, ref: > users.id, note: 'the wisher (one wishlist per user)']
+  product_id bigint [not null, ref: > products.id]
+  user_occasion_id bigint [ref: > user_occasions.id, note: 'null = no occasion']
+  wrapping_key varchar(30) [note: 'key from config/togift.php; wisher chooses wrapping for group gifts']
+  note varchar(255)
+  is_most_wanted boolean [not null, default: false]
+  goal_amount decimal(10,3) [note: 'snapshot: price + wrapping + delivery (counted once)']
+  funding_ends_at timestamp
+  status wishlist_item_status [not null, default: 'open']
+  created_at timestamp
+  updated_at timestamp
+  indexes {
+    (user_id, product_id) [unique]
+  }
+  Note: 'Max 30 items per user (validated in Laravel).'
+}
+
+Table contributions {
+  id bigint [pk, increment]
+  wishlist_item_id bigint [not null, ref: > wishlist_items.id]
+  contributor_id bigint [ref: > users.id, note: 'null = guest']
+  guest_name varchar(100)
+  guest_email varchar(150)
+  amount decimal(10,3) [not null]
+  message varchar(500)
+  is_anonymous boolean [not null, default: false, note: 'shown as "Anonymous"; set false to reveal name later']
+  payment_reference varchar(100) [note: 'sandbox payment id']
+  status contribution_status [not null, default: 'pending']
+  thank_you_message varchar(500) [note: 'from the wisher, works even if anonymous']
+  created_at timestamp
+  updated_at timestamp
+}
+
+// ============================================================
+// 4) ORDERS
+// ============================================================
+
+Table orders {
+  id bigint [pk, increment]
+  order_number varchar(20) [not null, unique, note: 'e.g. TG-2026-000123']
+  type order_type [not null]
+  store_id bigint [not null, ref: > stores.id, note: 'one order = one store']
+  product_id bigint [not null, ref: > products.id, note: 'one product per order (no cart in MVP)']
+  product_name varchar(200) [not null, note: 'snapshot']
+  unit_price decimal(10,3) [not null, note: 'snapshot: price at time of order']
+  quantity int [not null, default: 1]
+
+  buyer_id bigint [ref: > users.id, note: 'null for guest or group gift']
+  guest_name varchar(100)
+  guest_email varchar(150)
+  wishlist_item_id bigint [ref: - wishlist_items.id]
+
+  recipient_user_id bigint [ref: > users.id, note: 'null if recipient is not on ToGift']
+  recipient_name varchar(100) [not null]
+  recipient_phone varchar(20) [not null]
+  delivery_zone delivery_zone [not null]
+  address_area varchar(100)
+  address_details varchar(255) [note: 'snapshot; can be hospital + room']
+  courier_contacts_recipient boolean [not null, default: false, note: 'when gifter has no address']
+
+  wrapping_name varchar(100) [note: 'snapshot from config']
+  gift_message varchar(500)
+  is_anonymous boolean [not null, default: false]
+  thank_you_message varchar(500)
+
+  subtotal decimal(10,3) [not null]
+  wrapping_fee decimal(10,3) [not null, default: 0]
+  delivery_fee decimal(10,3) [not null, default: 0]
+  points_discount decimal(10,3) [not null, default: 0]
+  credit_used decimal(10,3) [not null, default: 0]
+  total decimal(10,3) [not null]
+
+  payment_status payment_status [note: 'null for group_gift (paid by contributions)']
+  payment_reference varchar(100)
+
+  status order_status [not null, default: 'paid']
+  paid_at timestamp
+  preparing_at timestamp
+  handed_at timestamp
+  delivered_at timestamp
+  cancelled_at timestamp
+  cancel_reason varchar(255)
+  created_at timestamp
+  updated_at timestamp
+  indexes {
+    (store_id, status)
+    buyer_id
+  }
+  Note: 'Status timestamps power the Order tracking timeline.'
+}
+
+// ============================================================
+// 5) REWARDS & STORE CREDIT (one ledger)
+// ============================================================
+
+Table wallet_transactions {
+  id bigint [pk, increment]
+  user_id bigint [not null, ref: > users.id]
+  kind wallet_kind [not null, note: 'points or credit']
+  amount decimal(10,3) [not null, note: '+ added / - used']
+  reason wallet_reason [not null]
+  order_id bigint [ref: > orders.id]
+  contribution_id bigint [ref: > contributions.id]
+  created_at timestamp
+  indexes {
+    (user_id, kind)
+  }
+  Note: 'Balance = SUM(amount) WHERE user_id = ? AND kind = ?. No balance column = no mismatch.'
+}
+
+// ============================================================
+// 6) TRUST & SAFETY
+// ============================================================
+
+Table reports {
+  id bigint [pk, increment]
+  reporter_id bigint [not null, ref: > users.id]
+  order_id bigint [ref: > orders.id]
+  contribution_id bigint [ref: > contributions.id]
+  reason varchar(500) [not null]
+  status report_status [not null, default: 'open']
+  created_at timestamp
+  updated_at timestamp
+}
+
+// ============================================================
+// 7) AI FEATURES
+// ============================================================
+
+Table ai_interactions {
+  id bigint [pk, increment]
+  user_id bigint [ref: > users.id, note: 'null = guest']
+  tool ai_tool [not null]
+  user_input text [not null]
+  understood json [note: 'what the AI understood: person, occasion, budget (editable)']
+  response text [not null]
+  suggested_product_ids json
+  feedback ai_feedback [note: 'helpful / not helpful']
+  created_at timestamp
+}
+
+// Laravel built-in tables (not drawn): password_reset_tokens, sessions,
+// personal_access_tokens (Sanctum), notifications, jobs, cache.
+
+// ---------------- GROUPS (colors in dbdiagram) ----------------
+TableGroup users_social {
+  users
+  follows
+  user_occasions
+}
+
+TableGroup catalog {
+  categories
+  occasions
+  stores
+  products
+  occasion_product
+}
+
+TableGroup wishlist_group_gifting {
+  wishlist_items
+  contributions
+}
+
+TableGroup orders_rewards {
+  orders
+  wallet_transactions
+}
+
+TableGroup safety_ai {
+  reports
+  ai_interactions
+}
